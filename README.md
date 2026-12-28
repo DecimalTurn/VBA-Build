@@ -47,7 +47,6 @@ This could be used to:
 ## What's next?
 
 Depending on the reaction of the community, I might add support for:
-- Allow unit tests to run on Microsoft Access files
 - More complex file structure using [vbaproject.toml](https://github.com/vbapm/core/blob/main/README.md#manifest-vbaprojecttoml) configuration file (manifest file)
 - Signature of the VBA Project (to facilitate distribution)
 

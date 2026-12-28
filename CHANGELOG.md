@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `test-framework: rubberduck` now also runs the Rubberduck tests of Access databases. They run on a temporary copy, before `access-vcs-config` is applied and before compiling to ACCDE.
+
+### Fixed
+
+- A Rubberduck test run that times out is now reported as not completed.
+
 ## [3.0.1] - 2026-10-10
 
 ### Changed
