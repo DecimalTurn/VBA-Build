@@ -152,12 +152,24 @@ function Test-AccessWithRubberduck {
         $access.AutomationSecurity = 1 # msoAutomationSecurityLow, so that VBA code can run
         $access.OpenCurrentDatabase($DatabasePath)
 
-        # Rubberduck only discovers tests in design mode, so close whatever opened at startup
-        for ($i = $access.Forms.Count - 1; $i -ge 0; $i--) {
-            $access.DoCmd.Close(2, $access.Forms.Item($i).Name, 2) # acForm, acSaveNo
+        # Rubberduck only discovers tests in design mode, so close whatever opened at startup.
+        # Read the names from CurrentProject: PowerShell gets an empty Name from open Form objects.
+        try {
+            foreach ($form in $access.CurrentProject.AllForms) {
+                if ($form.IsLoaded) {
+                    Write-Host "Closing form: $($form.Name)"
+                    $access.DoCmd.Close(2, $form.Name, 2) # acForm, acSaveNo
+                }
+            }
+            foreach ($report in $access.CurrentProject.AllReports) {
+                if ($report.IsLoaded) {
+                    Write-Host "Closing report: $($report.Name)"
+                    $access.DoCmd.Close(3, $report.Name, 2) # acReport, acSaveNo
+                }
+            }
         }
-        for ($i = $access.Reports.Count - 1; $i -ge 0; $i--) {
-            $access.DoCmd.Close(3, $access.Reports.Item($i).Name, 2) # acReport, acSaveNo
+        catch {
+            Write-Host "⚠️ Warning: Could not close the objects opened at startup: $($_.Exception.Message)"
         }
 
         $completed = Test-WithRubberduck -officeApp $access
