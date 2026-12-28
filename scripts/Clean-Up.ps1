@@ -50,7 +50,11 @@ function CleanUp-OfficeApp {
 
     # Quit the application
     try {
-        $officeApp.Quit()
+        if ($officeApp.Name -eq "Microsoft Access") {
+            $officeApp.Quit(2) # acQuitSaveNone
+        } else {
+            $officeApp.Quit()
+        }
         Write-Host "Application closed successfully"
     } catch {
         Write-Host "Warning: Could not quit application: $($_.Exception.Message)"

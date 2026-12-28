@@ -6,7 +6,13 @@ function Test-WithRubberduck {
     )
     
     # Display the VBE to activate the Rubberduck COM add-in
-    $officeApp.CommandBars.ExecuteMso("VisualBasic")
+    try {
+        $officeApp.CommandBars.ExecuteMso("VisualBasic")
+    }
+    catch {
+        Write-Host "Could not open the VBE from the ribbon, showing its main window instead: $($_.Exception.Message)"
+        $officeApp.VBE.MainWindow.Visible = $true
+    }
 
     # Wait for a moment to ensure the VBE is fully loaded
     Start-Sleep -Seconds 5
@@ -47,7 +53,10 @@ function Test-WithRubberduck {
 
         # Run all tests in the active VBA project
         $logPath = "${env:temp}\RubberduckTestLog.txt"
-        $rubberduck.RunAllTestsAndGetResults($logPath)
+        # Remove any log left by a run that timed out, so that its results are not reported as ours
+        Remove-Item -Path $logPath -ErrorAction SilentlyContinue
+        # The call returns a status string. Discard it, or it becomes part of this function's return value
+        $null = $rubberduck.RunAllTestsAndGetResults($logPath)
         
         # Wait for tests to complete with a timeout of 3 minutes
         $timeout = New-TimeSpan -Minutes 3
@@ -108,5 +117,83 @@ function Test-WithRubberduck {
     catch {
         Write-Host "🔴 Error while using Rubberduck add-in on line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
         return $false
+    }
+}
+
+# Run the Rubberduck tests of an Access database.
+# Pass a disposable copy: Rubberduck can add a reference and a project ID to the VBA project.
+function Test-AccessWithRubberduck {
+    param (
+        [Parameter(Mandatory=$true)]
+        [string]$DatabasePath,
+        [double]$TimeoutMinutes = 6
+    )
+
+    $access = $null
+    $watchdog = $null
+    $accessProcessIds = @()
+
+    try {
+        $existingIds = @(Get-Process -Name "MSACCESS" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+        $access = New-Object -ComObject Access.Application
+        $accessProcessIds = @(Get-Process -Name "MSACCESS" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Id -notin $existingIds } |
+            Select-Object -ExpandProperty Id)
+
+        # A MsgBox in a startup form or AutoExec macro blocks the COM call forever.
+        # Stopping our Access process from another thread makes that call fail instead.
+        $watchdog = Start-ThreadJob -ArgumentList $TimeoutMinutes, $accessProcessIds -ScriptBlock {
+            param($Minutes, $ProcessIds)
+            Start-Sleep -Seconds ($Minutes * 60)
+            $ProcessIds | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+        }
+
+        $access.Visible = $true
+        $access.AutomationSecurity = 1 # msoAutomationSecurityLow, so that VBA code can run
+        $access.OpenCurrentDatabase($DatabasePath)
+
+        # Rubberduck only discovers tests in design mode, so close whatever opened at startup.
+        # Read the names from CurrentProject: PowerShell gets an empty Name from open Form objects.
+        try {
+            foreach ($form in $access.CurrentProject.AllForms) {
+                if ($form.IsLoaded) {
+                    Write-Host "Closing form: $($form.Name)"
+                    $access.DoCmd.Close(2, $form.Name, 2) # acForm, acSaveNo
+                }
+            }
+            foreach ($report in $access.CurrentProject.AllReports) {
+                if ($report.IsLoaded) {
+                    Write-Host "Closing report: $($report.Name)"
+                    $access.DoCmd.Close(3, $report.Name, 2) # acReport, acSaveNo
+                }
+            }
+        }
+        catch {
+            Write-Host "⚠️ Warning: Could not close the objects opened at startup: $($_.Exception.Message)"
+        }
+
+        $completed = Test-WithRubberduck -officeApp $access
+        return $completed
+    }
+    catch {
+        if ($null -ne $watchdog -and $watchdog.State -eq "Completed") {
+            Write-Host "🔴 Error: Access was stopped after $TimeoutMinutes minutes. A dialog may have been waiting for input."
+        } else {
+            Write-Host "🔴 Error while testing the Access database: $($_.Exception.Message)"
+        }
+        return $false
+    }
+    finally {
+        if ($null -ne $access) {
+            CleanUp-OfficeApp -officeApp $access | Out-Null
+        }
+        # Access often stays in memory after Quit. Only stop the process started here.
+        foreach ($id in $accessProcessIds) {
+            Wait-Process -Id $id -Timeout 10 -ErrorAction SilentlyContinue
+            Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+        }
+        if ($null -ne $watchdog) {
+            Remove-Job -Job $watchdog -Force
+        }
     }
 }

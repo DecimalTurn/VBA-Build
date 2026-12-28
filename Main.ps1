@@ -95,6 +95,57 @@ function Assert-VcsAddinDigest {
     Write-Host "SHA256 digest verification passed."
 }
 
+# Build one Access folder and run its Rubberduck tests.
+# The tests must run before the application config is applied and before compiling: the
+# config can remove test modules, and an .accde has no VBA source for Rubberduck to parse.
+function Invoke-AccessBuildWithTests {
+    param(
+        [string]$Folder,
+        [string]$Compile
+    )
+
+    $testDir = Join-Path ([System.IO.Path]::GetTempPath()) "vba-build-test-$([guid]::NewGuid())"
+    try {
+        # The output is named after the VBA project, not the folder, so build into an
+        # empty directory to find it.
+        & pwsh -NoProfile -File "$VendorBuildDir/Build.ps1" `
+            -SourceDir      $Folder `
+            -TargetDir      $testDir `
+            -vcsUrl         ""
+        if ($LASTEXITCODE -ne 0) {
+            throw "Access build failed for $Folder (exit code $LASTEXITCODE)."
+        }
+        $builtFile = Get-ChildItem -Path $testDir -File | Select-Object -First 1
+        if (-not $builtFile) {
+            throw "Access build produced no file for $Folder."
+        }
+
+        # Keep an untouched copy as the output. The tests use the temporary file.
+        $outDir = Join-Path (Get-Location) "$SourceDir/out"
+        New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+        $outputFile = Join-Path (Resolve-Path $outDir).Path $builtFile.Name
+        Copy-Item -LiteralPath $builtFile.FullName -Destination $outputFile -Force
+
+        Write-Host "Running tests with Rubberduck"
+        if (-not (Test-AccessWithRubberduck -DatabasePath $builtFile.FullName)) {
+            Write-Host "Rubberduck tests were not completed successfully, but continuing with the script..."
+        }
+
+        if ($Compile -ieq 'true' -or -not [string]::IsNullOrEmpty($AccessVcsConfig)) {
+            & pwsh -NoProfile -File "$VendorBuildDir/Build.ps1" `
+                -SourceFile     $outputFile `
+                -Compile        $Compile `
+                -AppConfigFile  $AccessVcsConfig
+            if ($LASTEXITCODE -ne 0) {
+                throw "Access config or compile step failed for $Folder (exit code $LASTEXITCODE)."
+            }
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Invoke-AccessBuilds {
     param([string[]]$AccessFolders)
 
@@ -138,6 +189,11 @@ function Invoke-AccessBuilds {
                    else                                                   { 'false' }
 
         Write-Host "Building Access database: $folder (compile=$compile)"
+        if ($TestFramework -ieq "rubberduck") {
+            Invoke-AccessBuildWithTests -Folder $folder -Compile $compile
+            continue
+        }
+
         & pwsh -NoProfile -File "$VendorBuildDir/Build.ps1" `
             -SourceDir      $folder `
             -TargetDir      "$SourceDir/out" `
